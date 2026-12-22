@@ -1,0 +1,64 @@
+default_platform(:ios)
+require 'shellwords'
+
+PRIVATE_SPEC_REPO_NAME = "menta-specs"
+PRIVATE_SPEC_REPO_URL = "https://github.com/mentasdk/menta-specs.git"
+COCOAPODS_CDN_URL = "https://cdn.cocoapods.org/"
+PODSPEC_NAME = "Menta/MaxMentaAdapter.podspec"
+
+def repo_root
+  File.expand_path("..", __dir__)
+end
+
+def pod_command
+  File.exist?(File.join(repo_root, "Gemfile")) ? ["bundle", "exec", "pod"] : ["pod"]
+end
+
+def private_spec_repo_dir
+  File.expand_path("~/.cocoapods/repos/#{PRIVATE_SPEC_REPO_NAME}")
+end
+
+def ensure_private_spec_repo!
+  repo_dir = private_spec_repo_dir
+  if File.directory?(repo_dir)
+    origin_url = `git -C #{Shellwords.escape(repo_dir)} remote get-url origin`.to_s.strip
+    unless origin_url.sub(%r{\.git\z}, "").end_with?("mentasdk/menta-specs")
+      UI.user_error!("本地 spec 仓库 #{PRIVATE_SPEC_REPO_NAME} 的 origin 为 #{origin_url}，与 #{PRIVATE_SPEC_REPO_URL} 不一致")
+    end
+    UI.message("更新私有 Specs 仓库 #{PRIVATE_SPEC_REPO_NAME}")
+    sh(*(pod_command + ["repo", "update", PRIVATE_SPEC_REPO_NAME]))
+  else
+    UI.message("添加私有 Specs 仓库 #{PRIVATE_SPEC_REPO_NAME} -> #{PRIVATE_SPEC_REPO_URL}")
+    sh(*(pod_command + ["repo", "add", PRIVATE_SPEC_REPO_NAME, PRIVATE_SPEC_REPO_URL]))
+  end
+end
+
+def podspec_version
+  content = File.read(File.join(repo_root, PODSPEC_NAME))
+  match = content.match(/s\.version\s*=\s*['"]([^'"]+)['"]/)
+  UI.user_error!("无法从 #{PODSPEC_NAME} 读取版本号") unless match
+  match[1]
+end
+
+platform :ios do
+  desc "Publish #{PODSPEC_NAME} to private specs #{PRIVATE_SPEC_REPO_URL}"
+  lane :PublishPrivatePod do
+    version = podspec_version
+    UI.message("准备发布 #{PODSPEC_NAME} #{version} 到私有 Specs")
+
+    unless system("git", "-C", repo_root, "rev-parse", "--verify", "--quiet", "refs/tags/#{version}")
+      UI.important("本地尚未找到 tag #{version}。当前 podspec 使用 git source，lint 需要远端已存在对应 tag。")
+    end
+
+    ensure_private_spec_repo!
+
+    sources = [PRIVATE_SPEC_REPO_URL, COCOAPODS_CDN_URL].join(",")
+    Dir.chdir(repo_root) do
+      sh(*(pod_command + [
+        "repo", "push", PRIVATE_SPEC_REPO_NAME, PODSPEC_NAME,
+        "--verbose", "--allow-warnings", "--skip-import-validation",
+        "--sources=#{sources}"
+      ]))
+    end
+  end
+end
